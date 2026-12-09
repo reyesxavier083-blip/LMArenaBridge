@@ -1,0 +1,65 @@
+# LEYRA IA — OpenRouter Auto Router
+
+LEYRA exposes OpenRouter's Responses API through its authenticated backend gateway. The provider credential remains on the server; browser and mobile clients send only the separate `LEYRA_GATEWAY_TOKEN`.
+
+## Server configuration
+
+Set these variables in the server environment (do not commit real keys):
+
+```bash
+export LEYRA_UPSTREAM_BASE_URL="https://openrouter.ai/api/v1"
+export LEYRA_UPSTREAM_API_KEY="YOUR_OPENROUTER_API_KEY"
+export LEYRA_GATEWAY_TOKEN="YOUR_SEPARATE_LONG_RANDOM_LEYRA_TOKEN"
+export LEYRA_UPSTREAM_TIMEOUT_SECONDS="90"
+
+# Hard policy applied by the server to automatic routing requests:
+export LEYRA_OPENROUTER_ALLOWED_MODELS="anthropic/*,openai/gpt-5.1"
+export LEYRA_OPENROUTER_EXCLUDED_MODELS=""
+export LEYRA_OPENROUTER_COST_TIER="medium"
+export LEYRA_OPENROUTER_ROUTER_METADATA="true"
+```
+
+The default allowlist intentionally follows the requested example. Change it on the server if the account should route to a different set of models. Valid cost tiers are `low`, `medium`, and `high`. The Auto Router does not have a separate flat fee; the selected model's normal API rate applies.
+
+## Responses API
+
+Authenticated endpoint:
+
+`POST /leyra/v1/responses`
+
+Example from Termux:
+
+```bash
+curl -fsS http://127.0.0.1:8000/leyra/v1/responses \
+  -H "Authorization: Bearer $LEYRA_GATEWAY_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "openrouter/auto",
+    "input": "Explain quantum entanglement"
+  }' | jq -r '
+    ([.output[] | select(.type == "message")] | last | .content[] |
+      select(.type == "output_text") | .text),
+    "Model used: \\(.model)"
+  '
+```
+
+The server injects the configured `auto-router` plugin and ignores client attempts to replace its allowlist or cost tier. The response JSON is passed through, including the actual selected `model` field. Streaming Responses API requests are forwarded as Server-Sent Events.
+
+## Chat Completions compatibility
+
+Existing clients can also use `POST /leyra/v1/chat/completions` with `model: "openrouter/auto"`. The gateway applies the same server-side plugin policy before forwarding the request.
+
+## Auto Beta
+
+For `model: "openrouter/auto-beta"`, the gateway automatically uses plugin ID `auto-beta-router`. Do not send `auto-router` for this model: OpenRouter documents that settings under the mismatched plugin ID are silently ignored.
+
+## Security and boundaries
+
+- `LEYRA_UPSTREAM_API_KEY` is sent only from the backend to OpenRouter.
+- `LEYRA_GATEWAY_TOKEN` authenticates the client to LEYRA and is not forwarded upstream.
+- Automatic routing is rejected unless the configured upstream hostname is exactly `openrouter.ai`.
+- The server controls allowed/excluded model patterns and cost tier; client-supplied router settings cannot loosen that policy.
+- Provider error bodies are not relayed to clients.
+- A successful mock test does not prove live account access. A real connection requires a valid server-side key and a live request.
+
+See the [official Auto Router guide](https://openrouter.ai/docs/guides/routing/routers/auto-router) for supported settings and model-pattern syntax.
