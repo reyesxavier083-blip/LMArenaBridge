@@ -11,7 +11,7 @@ import json
 import os
 from dataclasses import dataclass
 from typing import AsyncIterator
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
 import httpx
 from fastapi import APIRouter, FastAPI, HTTPException, Request
@@ -296,27 +296,51 @@ async def test_provider_connection(request: Request) -> JSONResponse:
     })
 
 
-@router.get("/v1/models")
-async def list_models(request: Request) -> Response:
+MODEL_QUERY_KEYS = {"output_modalities", "endpoints", "supported_parameters", "sort", "offset", "limit"}
+
+
+def _validated_model_query(raw_query: str) -> str:
+    pairs = parse_qsl(raw_query, keep_blank_values=False)
+    if any(key not in MODEL_QUERY_KEYS for key, _ in pairs):
+        raise HTTPException(status_code=400, detail="Unsupported model catalog query parameter.")
+    for key, value in pairs:
+        if len(value) > 256 or any(ord(char) < 32 for char in value):
+            raise HTTPException(status_code=400, detail="Invalid model catalog query value.")
+    return urlencode(pairs)
+
+
+async def _proxy_model_get(request: Request, path: str) -> Response:
     settings = get_settings()
     authorize(request.headers.get("authorization"), settings.gateway_token)
     timeout = httpx.Timeout(settings.timeout_seconds, connect=10.0)
     async with httpx.AsyncClient(timeout=timeout) as client:
         try:
             upstream = await client.get(
-                upstream_url(settings, "models"),
+                upstream_url(settings, path),
                 headers=upstream_headers(settings),
             )
         except httpx.HTTPError as exc:
             raise HTTPException(status_code=502, detail="Could not reach the configured model provider.") from exc
-
     if upstream.is_error:
-        raise HTTPException(status_code=502, detail="The configured provider rejected the models request.")
-    return Response(
-        content=upstream.content,
-        status_code=upstream.status_code,
-        media_type=upstream.headers.get("content-type", "application/json"),
-    )
+        raise HTTPException(status_code=502, detail=f"The configured provider rejected the model request (HTTP {upstream.status_code}).")
+    return Response(content=upstream.content, status_code=upstream.status_code,
+                    media_type=upstream.headers.get("content-type", "application/json"))
+
+
+@router.get("/v1/models")
+async def list_models(request: Request) -> Response:
+    query = _validated_model_query(request.url.query)
+    return await _proxy_model_get(request, "models" + (f"?{query}" if query else ""))
+
+
+@router.get("/v1/model/{author}/{slug:path}")
+async def get_model(author: str, slug: str, request: Request) -> Response:
+    if not author or not slug or any(part in {"", ".", ".."} for part in slug.split("/")):
+        raise HTTPException(status_code=400, detail="Invalid model identifier.")
+    if not all(char.isalnum() or char in {"-", "_", "."} for char in author):
+        raise HTTPException(status_code=400, detail="Invalid model author.")
+    model_path = f"model/{quote(author, safe='')}/{quote(slug, safe='/:-_.')}"
+    return await _proxy_model_get(request, model_path)
 
 
 @router.post("/v1/chat/completions")
