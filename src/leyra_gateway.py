@@ -333,6 +333,12 @@ async def list_models(request: Request) -> Response:
     return await _proxy_model_get(request, "models" + (f"?{query}" if query else ""))
 
 
+@router.get("/v1/models/count")
+async def count_models(request: Request) -> Response:
+    query = _validated_model_query(request.url.query)
+    return await _proxy_model_get(request, "models/count" + (f"?{query}" if query else ""))
+
+
 @router.get("/v1/model/{author}/{slug:path}")
 async def get_model(author: str, slug: str, request: Request) -> Response:
     if not author or not slug or any(part in {"", ".", ".."} for part in slug.split("/")):
