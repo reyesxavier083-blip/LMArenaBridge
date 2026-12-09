@@ -137,3 +137,15 @@ def test_stdlib_gateway_uses_auto_beta_plugin_id():
         "https://openrouter.ai/api/v1",
     )
     assert result["plugins"][0]["id"] == "auto-beta-router"
+
+
+def test_free_router_is_forwarded_without_auto_router_plugin():
+    payload = {"model": "openrouter/free", "input": "Hello"}
+    assert _with_openrouter_auto_router(payload, settings()) == payload
+
+
+def test_stdlib_free_router_is_forwarded_without_auto_router_plugin():
+    from src.leyra_stdlib_server import apply_openrouter_router
+
+    payload = {"model": "openrouter/free", "input": "Hello"}
+    assert apply_openrouter_router(payload, "https://openrouter.ai/api/v1") == payload
