@@ -149,3 +149,87 @@ def test_stdlib_free_router_is_forwarded_without_auto_router_plugin():
 
     payload = {"model": "openrouter/free", "input": "Hello"}
     assert apply_openrouter_router(payload, "https://openrouter.ai/api/v1") == payload
+
+
+
+@pytest.mark.asyncio
+async def test_models_catalog_forwards_supported_filters(monkeypatch):
+    from src.leyra_gateway import app
+
+    monkeypatch.setenv("LEYRA_UPSTREAM_BASE_URL", "https://openrouter.ai/api/v1")
+    monkeypatch.setenv("LEYRA_GATEWAY_TOKEN", "leyra-client-token")
+    real_async_client = httpx.AsyncClient
+    captured = {}
+
+    class FakeProviderClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def get(self, url, headers):
+            captured["url"] = url
+            return httpx.Response(200, json={"data": [{"id": "vendor/model"}]})
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeProviderClient)
+    transport = httpx.ASGITransport(app=app)
+    async with real_async_client(transport=transport, base_url="http://test") as client:
+        response = await client.get(
+            "/leyra/v1/models?output_modalities=image&sort=newest&supported_parameters=tools",
+            headers={"Authorization": "Bearer leyra-client-token"},
+        )
+
+    assert response.status_code == 200
+    assert captured["url"] == (
+        "https://openrouter.ai/api/v1/models?"
+        "output_modalities=image&sort=newest&supported_parameters=tools"
+    )
+
+
+@pytest.mark.asyncio
+async def test_single_model_lookup_is_proxied(monkeypatch):
+    from src.leyra_gateway import app
+
+    monkeypatch.setenv("LEYRA_UPSTREAM_BASE_URL", "https://openrouter.ai/api/v1")
+    monkeypatch.setenv("LEYRA_GATEWAY_TOKEN", "leyra-client-token")
+    real_async_client = httpx.AsyncClient
+    captured = {}
+
+    class FakeProviderClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def get(self, url, headers):
+            captured["url"] = url
+            return httpx.Response(200, json={"data": {"id": "anthropic/claude-sonnet-4-5"}})
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeProviderClient)
+    transport = httpx.ASGITransport(app=app)
+    async with real_async_client(transport=transport, base_url="http://test") as client:
+        response = await client.get(
+            "/leyra/v1/model/anthropic/claude-sonnet-4-5",
+            headers={"Authorization": "Bearer leyra-client-token"},
+        )
+
+    assert response.status_code == 200
+    assert captured["url"] == (
+        "https://openrouter.ai/api/v1/model/anthropic/claude-sonnet-4-5"
+    )
+
+
+def test_model_catalog_query_rejects_unknown_parameters():
+    from src.leyra_gateway import _validated_model_query
+
+    with pytest.raises(HTTPException) as error:
+        _validated_model_query("unexpected=value")
+    assert error.value.status_code == 400
