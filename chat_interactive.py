@@ -65,7 +65,7 @@ def describe_model(model: dict) -> str:
 
 
 def load_models() -> list[dict]:
-    payload = catalog_request("models", {"output_modalities": "all"})
+    payload = catalog_request("models", {"output_modalities": "text", "endpoints": "/api/v1/chat/completions"})
     return [item for item in payload["data"] if isinstance(item, dict) and item.get("id")]
 
 
