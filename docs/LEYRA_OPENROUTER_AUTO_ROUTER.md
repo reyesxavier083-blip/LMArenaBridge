@@ -21,6 +21,28 @@ export LEYRA_OPENROUTER_ROUTER_METADATA="true"
 
 The default allowlist intentionally follows the requested example. Change it on the server if the account should route to a different set of models. Valid cost tiers are `low`, `medium`, and `high`. The Auto Router does not have a separate flat fee; the selected model's normal API rate applies.
 
+## Free Models Router
+
+LEYRA also supports OpenRouter's `openrouter/free` model directly. It does not require an Auto Router plugin or an allowlist: OpenRouter randomly selects an available free model that supports the request's capabilities. The gateway forwards this model identifier unchanged and returns the provider response, including its `model` field so the caller can see which model actually answered.
+
+Example:
+
+```bash
+curl -fsS http://127.0.0.1:8000/leyra/v1/responses \\
+  -H "Authorization: Bearer $LEYRA_GATEWAY_TOKEN" \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "model": "openrouter/free",
+    "input": "Hello! What can you help me with today?"
+  }' | jq -r '
+    ([.output[] | select(.type == "message")] | last | .content[] |
+      select(.type == "output_text") | .text),
+    "Model used: \\(.model)"
+  '
+```
+
+The router itself and routed free-model inference are priced at $0. However, free models have tighter rate limits, may be temporarily unavailable, and can be slower or less capable than paid models. The selected model can change between requests. For a specific free model, use its exact model ID with the `:free` suffix when available. Check OpenRouter's live free-model catalog and account-specific rate limits before relying on it for production workloads.
+
 ## Responses API
 
 Authenticated endpoint:
