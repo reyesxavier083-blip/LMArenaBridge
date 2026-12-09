@@ -91,6 +91,79 @@ def filter_models(models: list[dict], query: str = "", modality: str = "all",
     return result
 
 
+TASK_KEYWORDS = {
+    "coding": ("code", "coding", "programming", "developer", "python", "javascript", "typescript", "debug"),
+    "reasoning": ("reason", "reasoning", "thinking", "math", "logic", "analytical"),
+    "research": ("research", "search", "web", "browser", "grounding"),
+    "vision": ("vision", "multimodal", "image", "visual"),
+    "general": (),
+}
+
+
+def classify_task(task: str) -> str:
+    """Map a natural-language task to a conservative capability profile."""
+    text = task.casefold()
+    if any(word in text for word in ("imagen", "foto", "captura", "image", "vision", "visual")):
+        return "vision"
+    if any(word in text for word in ("program", "código", "codigo", "debug", "script", "software", "code")):
+        return "coding"
+    if any(word in text for word in ("investiga", "investigación", "investigacion", "fuentes", "buscar", "research", "web")):
+        return "research"
+    if any(word in text for word in ("razona", "razonamiento", "lógica", "logica", "matemática", "matematica", "analiza", "reason")):
+        return "reasoning"
+    return "general"
+
+
+def recommend_model(models: list[dict], task: str) -> tuple[dict | None, str]:
+    """Rank only metadata-supported capabilities; this is a heuristic, not a benchmark."""
+    profile = task if task in TASK_KEYWORDS else classify_task(task)
+    candidates = models
+    if profile == "vision":
+        candidates = [
+            m for m in models
+            if "image" in (m.get("architecture") or {}).get("input_modalities", [])
+        ]
+        if not candidates:
+            return None, "No hay modelos de chat con entrada de imágenes en el catálogo actual."
+    scored = []
+    keywords = TASK_KEYWORDS[profile]
+    for model in candidates:
+        arch = model.get("architecture") or {}
+        description = f"{model.get('name', '')} {model.get('description', '')} {model.get('id', '')}".casefold()
+        supported = set(model.get("supported_parameters") or [])
+        score = sum(2 for word in keywords if word in description)
+        if profile in {"coding", "research"} and "tools" in supported:
+            score += 2
+        if profile == "reasoning" and ({"reasoning", "include_reasoning"} & supported):
+            score += 3
+        context = model.get("context_length") or 0
+        if isinstance(context, (int, float)):
+            score += min(context / 200000, 2)
+        pricing = model.get("pricing") or {}
+        input_price = _price(pricing.get("prompt"))
+        output_price = _price(pricing.get("completion"))
+        if input_price is not None and output_price is not None:
+            score += 1 if input_price == 0 and output_price == 0 else max(0, 1 - (input_price + output_price) * 100)
+        scored.append((score, model))
+    if not scored:
+        return None, "No hay modelos compatibles para esa tarea."
+    scored.sort(key=lambda pair: (pair[0], pair[1].get("context_length") or 0), reverse=True)
+    chosen = scored[0][1]
+    reasons = []
+    supported = set(chosen.get("supported_parameters") or [])
+    if profile == "vision":
+        reasons.append("acepta imágenes como entrada")
+    if profile in {"coding", "research"} and "tools" in supported:
+        reasons.append("declara soporte de herramientas")
+    if profile == "reasoning" and ({"reasoning", "include_reasoning"} & supported):
+        reasons.append("declara parámetros de razonamiento")
+    if chosen.get("context_length"):
+        reasons.append(f"contexto de {chosen['context_length']} tokens")
+    if not reasons:
+        reasons.append("mejor puntuación heurística con los metadatos disponibles")
+    return chosen, "; ".join(reasons)
+
+
 def select_model(models: list[dict]) -> str | None:
     """Interactive live-catalog selector with simple filters and metadata."""
     current = list(models)
@@ -98,7 +171,7 @@ def select_model(models: list[dict]) -> str | None:
         print("\n" + "=" * 76)
         print(f"LEYRA IA OMEGA · CATÁLOGO DINÁMICO · {len(current)} modelos")
         print("Comandos: /buscar texto | /modalidad text|image|audio|video|all")
-        print("          /tools | /gratis | /todos | /orden precio|contexto|nombre | q")
+        print("          /auto tarea | /tools | /gratis | /todos | /orden precio|contexto|nombre | q")
         print("-" * 76)
         for index, model in enumerate(current[:40], 1):
             print(f"{index:>2}. {model.get('name') or model['id']}")
@@ -110,6 +183,18 @@ def select_model(models: list[dict]) -> str | None:
         low = choice.casefold()
         if low in {"q", "quit", "salir"}:
             return None
+        if low.startswith("/auto "):
+            task = choice[6:].strip()
+            profile = classify_task(task)
+            model, reason = recommend_model(current, profile)
+            if model is None:
+                print(reason)
+                continue
+            print(f"Recomendación ({profile}): {model.get('name') or model['id']}")
+            print(f"ID: {model['id']} · Motivo: {reason}")
+            if input("¿Usar este modelo? [S/n]: ").strip().casefold() not in {"n", "no"}:
+                return model["id"]
+            continue
         if low.startswith("/buscar "):
             current = filter_models(models, query=choice[8:])
         elif low.startswith("/modalidad "):
