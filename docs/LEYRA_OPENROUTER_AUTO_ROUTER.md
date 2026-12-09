@@ -158,3 +158,16 @@ Selector commands:
 - `/todos` restores the full chat-capable catalog.
 
 The script uses the LEYRA gateway token as the client credential. The OpenRouter provider key remains exclusively on the gateway server. Do not paste provider keys into this script or commit them to Git.
+
+
+## Task-aware model recommendations
+
+The interactive selector can recommend a model from the live catalog using `/auto`:
+
+- `/auto coding` or `/auto programa un script`: ranks models using model metadata and declared tool support.
+- `/auto reasoning` or `/auto resuelve un problema lógico`: considers declared reasoning parameters and context length.
+- `/auto research` or `/auto investiga este tema`: gives preference to models declaring tool calling.
+- `/auto vision` or `/auto analiza esta imagen`: strictly filters to chat models whose input modalities include `image`.
+- `/auto general`: ranks the available chat models for a general task.
+
+The recommendation is a transparent heuristic over the current catalog (description, supported parameters, context length, and published prices), not a benchmark or guarantee of quality. Research mode does not provide web access by itself: the application must separately supply a search tool or connected retrieval service. The selected model is shown with its reason and requires confirmation; manual selection remains available.
