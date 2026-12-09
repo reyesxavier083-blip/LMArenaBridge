@@ -59,14 +59,48 @@ def auth(handler: BaseHTTPRequestHandler, expected: str) -> None:
 
 
 def provider_request(base: str, api_key: str, path: str, method: str = "GET",
-                     body: bytes | None = None, timeout: float = 90):
+                     body: bytes | None = None, timeout: float = 90,
+                     extra_headers: dict[str, str] | None = None):
     headers = {"Accept": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     if body is not None:
         headers["Content-Type"] = "application/json"
+    if extra_headers:
+        headers.update(extra_headers)
     req = Request(f"{base}/{path.lstrip('/')}", data=body, headers=headers, method=method)
     return urlopen(req, timeout=timeout)
+
+
+def apply_openrouter_router(payload: dict, base_url: str) -> dict:
+    """Apply the same server-owned Auto Router policy as the FastAPI gateway."""
+    plugin_ids = {"openrouter/auto": "auto-router", "openrouter/auto-beta": "auto-beta-router"}
+    plugin_id = plugin_ids.get(str(payload.get("model", "")))
+    if plugin_id is None:
+        return payload
+    if urlsplit(base_url).hostname != "openrouter.ai":
+        raise GatewayError(400, "openrouter/auto requires the OpenRouter API endpoint.")
+    allowed_raw = os.getenv("LEYRA_OPENROUTER_ALLOWED_MODELS", "anthropic/*,openai/gpt-5.1").strip()
+    allowed = [item.strip() for item in allowed_raw.split(",") if item.strip()]
+    if not allowed:
+        raise GatewayError(503, "OpenRouter Auto Router requires at least one allowed model pattern.")
+    cost_tier = os.getenv("LEYRA_OPENROUTER_COST_TIER", "medium").strip().lower()
+    if cost_tier not in {"low", "medium", "high"}:
+        raise GatewayError(503, "LEYRA_OPENROUTER_COST_TIER must be low, medium, or high.")
+    plugin = {"id": plugin_id, "allowed_models": allowed, "cost_tier": cost_tier}
+    excluded_raw = os.getenv("LEYRA_OPENROUTER_EXCLUDED_MODELS", "").strip()
+    excluded = [item.strip() for item in excluded_raw.split(",") if item.strip()]
+    if excluded:
+        plugin["excluded_models"] = excluded
+    outgoing = dict(payload)
+    plugins = outgoing.get("plugins", [])
+    if not isinstance(plugins, list):
+        raise GatewayError(400, "The plugins field must be a JSON array.")
+    outgoing["plugins"] = [
+        item for item in plugins
+        if not (isinstance(item, dict) and item.get("id") in {"auto-router", "auto-beta-router"})
+    ] + [plugin]
+    return outgoing
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -200,7 +234,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             base, token, api_key, timeout = self.require_settings()
             auth(self, token)
-            if self.path != "/leyra/v1/chat/completions":
+            request_path = urlsplit(self.path).path
+            if request_path not in {"/leyra/v1/chat/completions", "/leyra/v1/responses"}:
                 raise GatewayError(404, "Not found.")
 
             try:
@@ -218,16 +253,29 @@ class Handler(BaseHTTPRequestHandler):
                 raise GatewayError(400, "Request body must be a JSON object.")
             if not isinstance(payload.get("model"), str) or not payload["model"].strip():
                 raise GatewayError(400, "A model name is required.")
-            messages = payload.get("messages")
-            if not isinstance(messages, list) or not messages:
-                raise GatewayError(400, "At least one message is required.")
-            if len(messages) > MAX_MESSAGES:
-                raise GatewayError(413, "A maximum of 100 messages is allowed.")
+            is_responses = request_path == "/leyra/v1/responses"
+            if is_responses:
+                if "input" not in payload or not isinstance(payload["input"], (str, list)):
+                    raise GatewayError(400, "The input field must be a string or message array.")
+            else:
+                messages = payload.get("messages")
+                if not isinstance(messages, list) or not messages:
+                    raise GatewayError(400, "At least one message is required.")
+                if len(messages) > MAX_MESSAGES:
+                    raise GatewayError(413, "A maximum of 100 messages is allowed.")
 
+            payload = apply_openrouter_router(payload, base)
+            extra_headers = {}
+            if payload.get("model") in {"openrouter/auto", "openrouter/auto-beta"} and os.getenv("LEYRA_OPENROUTER_ROUTER_METADATA", "true").strip().lower() in {"1", "true", "yes", "on"}:
+                extra_headers["X-OpenRouter-Metadata"] = "enabled"
+            if urlsplit(base).hostname == "openrouter.ai":
+                extra_headers["X-Title"] = "LEYRA IA OMEGA"
+            endpoint = "responses" if is_responses else "chat/completions"
             try:
                 upstream = provider_request(
-                    base, api_key, "chat/completions", method="POST",
-                    body=json.dumps(payload).encode("utf-8"), timeout=timeout
+                    base, api_key, endpoint, method="POST",
+                    body=json.dumps(payload).encode("utf-8"), timeout=timeout,
+                    extra_headers=extra_headers,
                 )
             except HTTPError as exc:
                 exc.close()
