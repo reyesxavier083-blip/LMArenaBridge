@@ -174,14 +174,15 @@ class Handler(BaseHTTPRequestHandler):
 
             parsed_request = urlsplit(self.path)
             request_path = parsed_request.path
-            if request_path == "/leyra/v1/models" or request_path.startswith("/leyra/v1/model/"):
+            if request_path in {"/leyra/v1/models", "/leyra/v1/models/count"} or request_path.startswith("/leyra/v1/model/"):
                 allowed_query = {"output_modalities", "endpoints", "supported_parameters", "sort", "offset", "limit"}
                 query_pairs = parse_qsl(parsed_request.query, keep_blank_values=False)
                 if any(key not in allowed_query or len(value) > 256 or any(ord(ch) < 32 for ch in value)
                        for key, value in query_pairs):
                     raise GatewayError(400, "Invalid or unsupported model catalog query parameter.")
-                upstream_path = "models" + (("?" + urlencode(query_pairs)) if query_pairs else "")
-                if request_path != "/leyra/v1/models":
+                model_endpoint = "models/count" if request_path == "/leyra/v1/models/count" else "models"
+                upstream_path = model_endpoint + (("?" + urlencode(query_pairs)) if query_pairs else "")
+                if request_path not in {"/leyra/v1/models", "/leyra/v1/models/count"}:
                     parts = request_path[len("/leyra/v1/model/"):].split("/", 1)
                     if len(parts) != 2:
                         raise GatewayError(400, "Model lookup must use /model/{author}/{slug}.")
