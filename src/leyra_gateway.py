@@ -99,6 +99,47 @@ MAX_MESSAGES_PER_REQUEST = 100
 MAX_SKILL_TOOL_ROUNDS = 4
 
 
+
+def _openrouter_auto_router_plugin(settings: Settings, model: str) -> dict | None:
+    """Build the server-governed Auto Router plugin for OpenRouter models."""
+    plugin_ids = {"openrouter/auto": "auto-router", "openrouter/auto-beta": "auto-beta-router"}
+    plugin_id = plugin_ids.get(model)
+    if plugin_id is None:
+        return None
+    if urlsplit(settings.upstream_base_url).hostname != "openrouter.ai":
+        raise HTTPException(status_code=400, detail="openrouter/auto requires the OpenRouter API endpoint.")
+    allowed_raw = os.getenv("LEYRA_OPENROUTER_ALLOWED_MODELS", "anthropic/*,openai/gpt-5.1").strip()
+    allowed_models = [item.strip() for item in allowed_raw.split(",") if item.strip()]
+    if not allowed_models:
+        raise HTTPException(status_code=503, detail="OpenRouter Auto Router requires at least one allowed model pattern.")
+    cost_tier = os.getenv("LEYRA_OPENROUTER_COST_TIER", "medium").strip().lower()
+    if cost_tier not in {"low", "medium", "high"}:
+        raise HTTPException(status_code=503, detail="LEYRA_OPENROUTER_COST_TIER must be low, medium, or high.")
+    plugin = {"id": plugin_id, "allowed_models": allowed_models, "cost_tier": cost_tier}
+    excluded_raw = os.getenv("LEYRA_OPENROUTER_EXCLUDED_MODELS", "").strip()
+    excluded_models = [item.strip() for item in excluded_raw.split(",") if item.strip()]
+    if excluded_models:
+        plugin["excluded_models"] = excluded_models
+    return plugin
+
+
+def _with_openrouter_auto_router(payload: dict, settings: Settings) -> dict:
+    """Apply server-side routing policy; client-supplied router policy cannot override it."""
+    plugin = _openrouter_auto_router_plugin(settings, str(payload.get("model", "")))
+    if plugin is None:
+        return payload
+    outgoing = dict(payload)
+    plugins = outgoing.get("plugins", [])
+    if not isinstance(plugins, list):
+        raise HTTPException(status_code=400, detail="The plugins field must be a JSON array.")
+    router_ids = {"auto-router", "auto-beta-router"}
+    outgoing["plugins"] = [
+        item for item in plugins
+        if not (isinstance(item, dict) and item.get("id") in router_ids)
+    ] + [plugin]
+    return outgoing
+
+
 def _skill_tool_definitions() -> list[dict]:
     """OpenAI-compatible function tools for model-driven Agent Skills use."""
     return [
@@ -304,6 +345,7 @@ async def chat_completions(request: Request) -> Response:
     if len(payload["messages"]) > MAX_MESSAGES_PER_REQUEST:
         raise HTTPException(status_code=413, detail="A maximum of 100 messages is allowed per request.")
 
+    payload = _with_openrouter_auto_router(payload, settings)
     timeout = httpx.Timeout(settings.timeout_seconds, connect=10.0)
     client = httpx.AsyncClient(timeout=timeout)
     headers = upstream_headers(settings)
@@ -402,6 +444,78 @@ async def chat_completions(request: Request) -> Response:
                     "content": result,
                 })
             rounds += 1
+    except HTTPException:
+        raise
+    except httpx.TimeoutException as exc:
+        raise HTTPException(status_code=504, detail="The model provider timed out.") from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail="Could not reach the configured model provider.") from exc
+    finally:
+        if not streaming_handed_off:
+            await client.aclose()
+
+
+
+@router.post("/v1/responses")
+async def create_response(request: Request) -> Response:
+    """Proxy the OpenAI Responses API; enforce LEYRA's OpenRouter Auto Router policy."""
+    settings = get_settings()
+    authorize(request.headers.get("authorization"), settings.gateway_token)
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > MAX_REQUEST_BODY_BYTES:
+            raise HTTPException(status_code=413, detail="Request body exceeds the 2 MiB limit.")
+        body.extend(chunk)
+    try:
+        payload = json.loads(body)
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise HTTPException(status_code=400, detail="Request body must be valid JSON.") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Request body must be a JSON object.")
+    if not isinstance(payload.get("model"), str) or not payload["model"].strip():
+        raise HTTPException(status_code=400, detail="A model name is required.")
+    if "input" not in payload or not isinstance(payload["input"], (str, list)):
+        raise HTTPException(status_code=400, detail="The input field must be a string or message array.")
+    payload = _with_openrouter_auto_router(payload, settings)
+    headers = upstream_headers(settings)
+    headers["Content-Type"] = "application/json"
+    is_auto = payload.get("model") in {"openrouter/auto", "openrouter/auto-beta"}
+    if is_auto and os.getenv("LEYRA_OPENROUTER_ROUTER_METADATA", "true").strip().lower() in {"1", "true", "yes", "on"}:
+        headers["X-OpenRouter-Metadata"] = "enabled"
+    if urlsplit(settings.upstream_base_url).hostname == "openrouter.ai":
+        headers["X-Title"] = "LEYRA IA OMEGA"
+    url = upstream_url(settings, "responses")
+    timeout = httpx.Timeout(settings.timeout_seconds, connect=10.0)
+    client = httpx.AsyncClient(timeout=timeout)
+    streaming_handed_off = False
+    try:
+        if payload.get("stream") is True:
+            upstream = await client.send(client.build_request("POST", url, headers=headers, json=payload), stream=True)
+            if upstream.is_error:
+                await upstream.aclose()
+                raise HTTPException(status_code=502, detail="The configured provider rejected the Responses API request.")
+            async def stream_body() -> AsyncIterator[bytes]:
+                try:
+                    async for chunk in upstream.aiter_raw():
+                        yield chunk
+                finally:
+                    await upstream.aclose()
+                    await client.aclose()
+            streaming_handed_off = True
+            return StreamingResponse(
+                stream_body(),
+                status_code=upstream.status_code,
+                media_type=upstream.headers.get("content-type", "text/event-stream"),
+                headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+            )
+        upstream = await client.post(url, headers=headers, json=payload)
+        if upstream.is_error:
+            raise HTTPException(status_code=502, detail="The configured provider rejected the Responses API request.")
+        return Response(
+            content=upstream.content,
+            status_code=upstream.status_code,
+            media_type=upstream.headers.get("content-type", "application/json"),
+        )
     except HTTPException:
         raise
     except httpx.TimeoutException as exc:
