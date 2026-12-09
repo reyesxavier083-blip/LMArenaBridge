@@ -116,3 +116,24 @@ async def test_responses_endpoint_forwards_auto_router_request(monkeypatch):
     assert captured["payload"]["plugins"][0]["id"] == "auto-router"
     assert captured["payload"]["plugins"][0]["allowed_models"] == ["anthropic/*", "openai/gpt-5.1"]
     assert response.json()["model"] == "anthropic/claude-test"
+
+def test_stdlib_gateway_uses_same_auto_router_policy(monkeypatch):
+    from src.leyra_stdlib_server import apply_openrouter_router
+
+    monkeypatch.setenv("LEYRA_OPENROUTER_ALLOWED_MODELS", "anthropic/*,openai/gpt-5.1")
+    result = apply_openrouter_router(
+        {"model": "openrouter/auto", "input": "Hello"},
+        "https://openrouter.ai/api/v1",
+    )
+    assert result["plugins"][0]["id"] == "auto-router"
+    assert result["plugins"][0]["allowed_models"] == ["anthropic/*", "openai/gpt-5.1"]
+
+
+def test_stdlib_gateway_uses_auto_beta_plugin_id():
+    from src.leyra_stdlib_server import apply_openrouter_router
+
+    result = apply_openrouter_router(
+        {"model": "openrouter/auto-beta", "input": "Hello"},
+        "https://openrouter.ai/api/v1",
+    )
+    assert result["plugins"][0]["id"] == "auto-beta-router"
