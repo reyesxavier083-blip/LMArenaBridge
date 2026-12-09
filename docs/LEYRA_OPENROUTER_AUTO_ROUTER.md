@@ -119,6 +119,13 @@ curl -fsS "http://127.0.0.1:8000/leyra/v1/models?endpoints=/api/v1/responses" \
   -H "Authorization: Bearer $LEYRA_GATEWAY_TOKEN" | jq
 ```
 
+### Count matching models
+
+```bash
+curl -fsS "http://127.0.0.1:8000/leyra/v1/models/count?output_modalities=image" \
+  -H "Authorization: Bearer $LEYRA_GATEWAY_TOKEN" | jq
+```
+
 ### Look up one model
 
 ```bash
