@@ -134,3 +134,27 @@ curl -fsS "http://127.0.0.1:8000/leyra/v1/model/anthropic/claude-sonnet-4-5" \
 ```
 
 The gateway returns OpenRouter's model metadata, including model ID, canonical slug, context length, input/output modalities, pricing, supported parameters, provider limits, and endpoint support when those fields are supplied by OpenRouter. Pricing is metadata, not a quote or a guarantee that conditional pricing will never change. Use the live response as the source of truth.
+
+
+## Interactive model selector
+
+The repository's `chat_interactive.py` now reads the live catalog through the authenticated LEYRA gateway. It restricts choices to text-output models that serve Chat Completions, then displays model ID, modalities, context size, input/output pricing, and tool-calling support.
+
+Configure the client token and run it:
+
+```bash
+export LEYRA_BASE_URL="http://127.0.0.1:8000/leyra/v1"
+export LEYRA_GATEWAY_TOKEN="YOUR_LEYRA_CLIENT_TOKEN"
+python chat_interactive.py
+```
+
+Selector commands:
+
+- `/buscar texto` searches model names, IDs, and descriptions.
+- `/modalidad image` filters by an input or output modality.
+- `/tools` shows models supporting tool calling.
+- `/gratis` filters models whose published input and output token prices are both zero.
+- `/orden precio|contexto|nombre` sorts the visible catalog.
+- `/todos` restores the full chat-capable catalog.
+
+The script uses the LEYRA gateway token as the client credential. The OpenRouter provider key remains exclusively on the gateway server. Do not paste provider keys into this script or commit them to Git.
