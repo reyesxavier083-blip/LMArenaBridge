@@ -1,0 +1,2 @@
+# Optional dependency for chat_interactive.py (the gateway itself does not need this SDK).
+openai>=1.0,<3
