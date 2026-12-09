@@ -129,6 +129,19 @@ Rutas disponibles:
 | GET | `/leyra/v1/models` | Lista modelos del proveedor |
 | POST | `/leyra/v1/chat/completions` | Envía conversaciones; admite streaming |
 
+#### Selector interactivo de modelos LEYRA
+
+Instala el SDK opcional y ejecuta el selector que consulta el catálogo dinámico de OpenRouter a través del gateway:
+
+```bash
+python -m pip install -r requirements-leyra-client.txt
+export LEYRA_BASE_URL="http://127.0.0.1:8000/leyra/v1"
+export LEYRA_GATEWAY_TOKEN="TU_TOKEN_LEYRA"
+python chat_interactive.py
+```
+
+El selector permite buscar, filtrar por modalidad, encontrar modelos con herramientas, filtrar modelos con precios de entrada y salida publicados en cero, y ordenar por precio o contexto. Solo ofrece modelos que producen texto y sirven Chat Completions.
+
 #### Usar LEYRA desde un cliente OpenAI-compatible
 
 Configura el cliente con la URL base y el token del gateway (no confundas este token con la clave del proveedor):
