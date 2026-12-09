@@ -12,7 +12,7 @@ import signal
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 from .leyra_skills import activate_skill, discover_skills, read_skill_resource, skill_catalog
@@ -172,21 +172,36 @@ class Handler(BaseHTTPRequestHandler):
                 })
                 return
 
-            request_path = urlsplit(self.path).path
-            if request_path == "/leyra/v1/models":
+            parsed_request = urlsplit(self.path)
+            request_path = parsed_request.path
+            if request_path == "/leyra/v1/models" or request_path.startswith("/leyra/v1/model/"):
+                allowed_query = {"output_modalities", "endpoints", "supported_parameters", "sort", "offset", "limit"}
+                query_pairs = parse_qsl(parsed_request.query, keep_blank_values=False)
+                if any(key not in allowed_query or len(value) > 256 or any(ord(ch) < 32 for ch in value)
+                       for key, value in query_pairs):
+                    raise GatewayError(400, "Invalid or unsupported model catalog query parameter.")
+                upstream_path = "models" + (("?" + urlencode(query_pairs)) if query_pairs else "")
+                if request_path != "/leyra/v1/models":
+                    parts = request_path[len("/leyra/v1/model/"):].split("/", 1)
+                    if len(parts) != 2:
+                        raise GatewayError(400, "Model lookup must use /model/{author}/{slug}.")
+                    author, slug = unquote(parts[0]), unquote(parts[1])
+                    if (not author or not slug or any(p in {"", ".", ".."} for p in slug.split("/"))
+                            or not all(ch.isalnum() or ch in "-_." for ch in author)):
+                        raise GatewayError(400, "Invalid model identifier.")
+                    upstream_path = "model/" + quote(author, safe="") + "/" + quote(slug, safe="/:-_.")
                 try:
-                    with provider_request(base, api_key, "models", timeout=timeout) as upstream:
+                    with provider_request(base, api_key, upstream_path, timeout=timeout) as upstream:
                         data = upstream.read(MAX_BODY + 1)
                         if len(data) > MAX_BODY:
                             raise GatewayError(502, "Provider response is too large.")
                         self.send_response(upstream.status)
-                        self.send_header("Content-Type", upstream.headers.get(
-                            "Content-Type", "application/json"))
+                        self.send_header("Content-Type", upstream.headers.get("Content-Type", "application/json"))
                         self.send_header("Content-Length", str(len(data)))
                         self.end_headers()
                         self.wfile.write(data)
-                except HTTPError:
-                    raise GatewayError(502, "The configured provider rejected the models request.")
+                except HTTPError as exc:
+                    raise GatewayError(502, f"The configured provider rejected the model request (HTTP {exc.code}).")
                 except (URLError, TimeoutError, OSError):
                     raise GatewayError(502, "Could not reach the configured model provider.")
                 return
