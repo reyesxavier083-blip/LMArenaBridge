@@ -168,6 +168,10 @@ El servidor principal importa y monta también las rutas del gateway LEYRA bajo 
 - El gateway limita el cuerpo de cada solicitud a 2 MiB y a 100 mensajes.
 - El gateway LEYRA no resuelve desafíos, no extrae cookies y no automatiza sesiones de terceros.
 
+## OpenRouter Auto Router para LEYRA
+
+Consulta [docs/LEYRA_OPENROUTER_AUTO_ROUTER.md](docs/LEYRA_OPENROUTER_AUTO_ROUTER.md) para habilitar `openrouter/auto` y `openrouter/auto-beta` mediante `POST /leyra/v1/responses` o la ruta existente de Chat Completions. La clave OpenRouter permanece en el servidor y la política de modelos permitidos se configura mediante variables de entorno.
+
 ## Agent Skills para LEYRA IA
 
 LEYRA incorpora el estándar abierto Agent Skills con carga progresiva de catálogo,
