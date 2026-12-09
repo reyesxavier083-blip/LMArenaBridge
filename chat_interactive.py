@@ -1,221 +1,215 @@
+"""Interactive LEYRA chat with a live OpenRouter model catalog.
+
+Configuration:
+  LEYRA_BASE_URL   default: http://127.0.0.1:8000/leyra/v1
+  LEYRA_GATEWAY_TOKEN  required; client token, never the provider API key
 """
-Interactive chat script using OpenAI Python library with LMArena Bridge
-Allows you to have a conversation with any model available through the bridge
-"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
 
 from openai import OpenAI
-import sys
 
-# Configuration
-BASE_URL = "http://localhost:8000/api/v1"
-API_KEY = "sk-lmab-50664b6f-87c7-4115-b630-eb38a9b55021"  # Replace with your API key
+BASE_URL = os.getenv("LEYRA_BASE_URL", "http://127.0.0.1:8000/leyra/v1").rstrip("/")
+GATEWAY_TOKEN = os.getenv("LEYRA_GATEWAY_TOKEN", "").strip()
+TIMEOUT = 30
 
-def list_available_models(client):
-    """List all available models"""
+
+def catalog_request(path: str, params: dict | None = None) -> dict:
+    """Fetch full OpenRouter model metadata through the authenticated LEYRA gateway."""
+    if not GATEWAY_TOKEN:
+        raise RuntimeError("Falta configurar LEYRA_GATEWAY_TOKEN.")
+    url = f"{BASE_URL}/{path.lstrip('/')}"
+    if params:
+        url += "?" + urlencode(params)
+    request = Request(url, headers={
+        "Authorization": f"Bearer {GATEWAY_TOKEN}",
+        "Accept": "application/json",
+    })
     try:
-        models = client.models.list()
-        return [model.id for model in models.data]
-    except Exception as e:
-        print(f"Error fetching models: {e}")
-        return []
+        with urlopen(request, timeout=TIMEOUT) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except HTTPError as exc:
+        detail = exc.read(1000).decode("utf-8", errors="replace")
+        raise RuntimeError(f"Gateway respondió HTTP {exc.code}: {detail}") from exc
+    except (URLError, TimeoutError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"No se pudo consultar el catálogo: {exc}") from exc
+    if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+        raise RuntimeError("Respuesta inesperada del catálogo de modelos.")
+    return payload
 
-def chat_session(client, model_name):
-    """Run an interactive chat session"""
-    print(f"\n{'='*60}")
-    print(f"🤖 Chat Session with {model_name}")
-    print(f"{'='*60}")
-    
-    # Ask for system prompt
-    print("\n📋 System Prompt (optional):")
-    print("Set the behavior/personality of the assistant.")
-    print("Press Enter to skip, or type your system prompt below:")
-    system_prompt = input("System: ").strip()
-    
-    conversation_history = []
-    
-    # Add system message if provided
-    if system_prompt:
-        conversation_history.append({
-            "role": "system",
-            "content": system_prompt
-        })
-        print(f"✅ System prompt set: {system_prompt[:50]}{'...' if len(system_prompt) > 50 else ''}")
-    
-    print(f"\n{'='*60}")
-    print("Type your messages below. Commands:")
-    print("  - 'exit' or 'quit' to end the session")
-    print("  - 'clear' to start a new conversation")
-    print("  - 'system' to view/change system prompt")
-    print("  - 'models' to switch models")
-    print(f"{'='*60}\n")
-    
+
+def _price(value) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def describe_model(model: dict) -> str:
+    arch = model.get("architecture") or {}
+    modalities = "/".join(arch.get("input_modalities", [])) + " → " + "/".join(arch.get("output_modalities", []))
+    pricing = model.get("pricing") or {}
+    in_price, out_price = _price(pricing.get("prompt")), _price(pricing.get("completion"))
+    price_text = "precio no publicado"
+    if in_price is not None and out_price is not None:
+        price_text = f"entrada ${in_price * 1_000_000:.3g}/M · salida ${out_price * 1_000_000:.3g}/M"
+    context = model.get("context_length")
+    tools = "tools" in (model.get("supported_parameters") or [])
+    return f"{modalities} | contexto: {context or 'N/D'} | {price_text} | tools: {'sí' if tools else 'no'}"
+
+
+def load_models() -> list[dict]:
+    payload = catalog_request("models", {"output_modalities": "all"})
+    return [item for item in payload["data"] if isinstance(item, dict) and item.get("id")]
+
+
+def filter_models(models: list[dict], query: str = "", modality: str = "all",
+                  tools_only: bool = False, free_only: bool = False) -> list[dict]:
+    result = []
+    needle = query.casefold().strip()
+    for model in models:
+        arch = model.get("architecture") or {}
+        mods = set(arch.get("input_modalities", [])) | set(arch.get("output_modalities", []))
+        haystack = f"{model.get('id', '')} {model.get('name', '')} {model.get('description', '')}".casefold()
+        if needle and needle not in haystack:
+            continue
+        if modality != "all" and modality not in mods:
+            continue
+        if tools_only and "tools" not in (model.get("supported_parameters") or []):
+            continue
+        if free_only:
+            pricing = model.get("pricing") or {}
+            if _price(pricing.get("prompt")) != 0 or _price(pricing.get("completion")) != 0:
+                continue
+        result.append(model)
+    return result
+
+
+def select_model(models: list[dict]) -> str | None:
+    """Interactive live-catalog selector with simple filters and metadata."""
+    current = list(models)
     while True:
-        # Get user input
+        print("\n" + "=" * 76)
+        print(f"LEYRA IA OMEGA · CATÁLOGO DINÁMICO · {len(current)} modelos")
+        print("Comandos: /buscar texto | /modalidad text|image|audio|video|all")
+        print("          /tools | /gratis | /todos | /orden precio|contexto|nombre | q")
+        print("-" * 76)
+        for index, model in enumerate(current[:40], 1):
+            print(f"{index:>2}. {model.get('name') or model['id']}")
+            print(f"    {model['id']}")
+            print(f"    {describe_model(model)}")
+        if len(current) > 40:
+            print(f"... y {len(current) - 40} modelos más. Usa /buscar para acotar.")
+        choice = input("\nModelo número o comando: ").strip()
+        low = choice.casefold()
+        if low in {"q", "quit", "salir"}:
+            return None
+        if low.startswith("/buscar "):
+            current = filter_models(models, query=choice[8:])
+        elif low.startswith("/modalidad "):
+            modality = low.split(maxsplit=1)[1]
+            current = filter_models(models, modality=modality)
+        elif low == "/tools":
+            current = filter_models(models, tools_only=True)
+        elif low == "/gratis":
+            current = filter_models(models, free_only=True)
+        elif low == "/todos":
+            current = list(models)
+        elif low.startswith("/orden "):
+            mode = low.split(maxsplit=1)[1]
+            if mode == "nombre":
+                current.sort(key=lambda m: (m.get("name") or m["id"]).casefold())
+            elif mode == "contexto":
+                current.sort(key=lambda m: m.get("context_length") or 0, reverse=True)
+            elif mode == "precio":
+                current.sort(key=lambda m: _price((m.get("pricing") or {}).get("prompt"))
+                             if _price((m.get("pricing") or {}).get("prompt")) is not None else float("inf"))
+            else:
+                print("Orden válido: precio, contexto o nombre.")
+        else:
+            try:
+                number = int(choice)
+                if 1 <= number <= min(len(current), 40):
+                    return current[number - 1]["id"]
+            except ValueError:
+                pass
+            print("Selección no válida.")
+
+
+def chat_session(client: OpenAI, model_name: str) -> str | None:
+    print(f"\nLEYRA · Sesión con {model_name}")
+    system_prompt = input("Instrucción del sistema (Enter para omitir): ").strip()
+    history = []
+    if system_prompt:
+        history.append({"role": "system", "content": system_prompt})
+    print("Escribe /modelos para cambiar de modelo, /limpiar para reiniciar o salir para terminar.")
+    while True:
         try:
-            user_input = input("You: ").strip()
+            user_input = input("\nTú: ").strip()
         except (EOFError, KeyboardInterrupt):
-            print("\n\n👋 Goodbye!")
-            break
-        
-        # Handle commands FIRST before adding to history
+            print("\nSesión finalizada.")
+            return None
         if not user_input:
             continue
-            
-        if user_input.lower() in ['exit', 'quit']:
-            print("\n👋 Goodbye!")
-            break
-        
-        if user_input.lower() == 'clear':
-            # Keep system prompt if it exists
-            system_msg = None
-            if conversation_history and conversation_history[0]["role"] == "system":
-                system_msg = conversation_history[0]
-            
-            conversation_history = []
-            if system_msg:
-                conversation_history.append(system_msg)
-            print("\n🔄 Conversation cleared!\n")
-            continue
-        
-        if user_input.lower() == 'system':
-            # Show or update system prompt
-            current_system = None
-            if conversation_history and conversation_history[0]["role"] == "system":
-                current_system = conversation_history[0]["content"]
-                print(f"\n📋 Current system prompt:\n{current_system}\n")
-            else:
-                print("\n📋 No system prompt set.\n")
-            
-            print("Enter new system prompt (or press Enter to keep current):")
-            new_system = input("System: ").strip()
-            
-            if new_system:
-                # Remove old system message if exists
-                if conversation_history and conversation_history[0]["role"] == "system":
-                    conversation_history.pop(0)
-                
-                # Add new system message at the start
-                conversation_history.insert(0, {
-                    "role": "system",
-                    "content": new_system
-                })
-                print(f"✅ System prompt updated: {new_system[:50]}{'...' if len(new_system) > 50 else ''}\n")
-            else:
-                print("System prompt unchanged.\n")
-            continue
-        
-        if user_input.lower() == 'models':
-            return 'switch_model'
-        
-        # Add user message to history (only if not a command)
-        conversation_history.append({
-            "role": "user",
-            "content": user_input
-        })
-        
-        # Get response from API with streaming
-        try:
-            print("Assistant: ", end="", flush=True)
-            
-            stream = client.chat.completions.create(
-                model=model_name,
-                messages=conversation_history,
-                stream=True  # Enable streaming
-            )
-            
-            assistant_message = ""
-            for chunk in stream:
-                if chunk.choices[0].delta.content is not None:
-                    content = chunk.choices[0].delta.content
-                    print(content, end="", flush=True)
-                    assistant_message += content
-            
-            print()  # New line after streaming completes
-            
-            # Add assistant response to history
-            conversation_history.append({
-                "role": "assistant",
-                "content": assistant_message
-            })
-            
-            print()  # Empty line for readability
-            
-        except Exception as e:
-            print(f"\n❌ Error: {e}\n")
-            # Remove the failed user message from history
-            conversation_history.pop()
-
-def select_model(client, models):
-    """Let user select a model"""
-    print("\n📋 Available Models:")
-    print("-" * 60)
-    
-    for i, model in enumerate(models, 1):
-        print(f"{i}. {model}")
-    
-    print("-" * 60)
-    
-    while True:
-        try:
-            choice = input("\nSelect a model number (or 'q' to quit): ").strip()
-            
-            if choice.lower() == 'q':
-                return None
-            
-            choice_num = int(choice)
-            if 1 <= choice_num <= len(models):
-                return models[choice_num - 1]
-            else:
-                print(f"Please enter a number between 1 and {len(models)}")
-        except ValueError:
-            print("Please enter a valid number or 'q' to quit")
-        except (EOFError, KeyboardInterrupt):
-            print("\n")
+        if user_input.casefold() in {"salir", "exit", "quit"}:
             return None
+        if user_input.casefold() == "/modelos":
+            return "switch_model"
+        if user_input.casefold() == "/limpiar":
+            history = history[:1] if history and history[0]["role"] == "system" else []
+            print("Conversación reiniciada.")
+            continue
+        history.append({"role": "user", "content": user_input})
+        try:
+            stream = client.chat.completions.create(model=model_name, messages=history, stream=True)
+            print("LEYRA: ", end="", flush=True)
+            answer = ""
+            for chunk in stream:
+                if chunk.choices and chunk.choices[0].delta.content:
+                    part = chunk.choices[0].delta.content
+                    print(part, end="", flush=True)
+                    answer += part
+            print()
+            history.append({"role": "assistant", "content": answer})
+        except Exception as exc:
+            history.pop()
+            print(f"Error de API: {exc}")
 
-def main():
-    """Main function"""
-    print("=" * 60)
-    print("🚀 LMArena Bridge - Interactive Chat")
-    print("=" * 60)
-    
-    # Initialize OpenAI client
+
+def main() -> int:
+    if not GATEWAY_TOKEN:
+        print("Configura LEYRA_GATEWAY_TOKEN con el token privado del gateway.")
+        return 2
+    client = OpenAI(api_key=GATEWAY_TOKEN, base_url=BASE_URL)
+    print("Consultando catálogo dinámico de modelos...")
     try:
-        client = OpenAI(
-            api_key=API_KEY,
-            base_url=BASE_URL
-        )
-        print("✅ Connected to LMArena Bridge")
-    except Exception as e:
-        print(f"❌ Failed to initialize client: {e}")
-        return
-    
-    # Get available models
-    print("📡 Fetching available models...")
-    models = list_available_models(client)
-    
+        models = load_models()
+    except Exception as exc:
+        print(f"No se pudo cargar el catálogo: {exc}")
+        return 1
     if not models:
-        print("❌ No models available. Please check your API key and server status.")
-        return
-    
-    print(f"✅ Found {len(models)} models")
-    
-    # Main loop
+        print("El catálogo no devolvió modelos.")
+        return 1
+    print(f"Catálogo actualizado: {len(models)} modelos.")
     while True:
-        selected_model = select_model(client, models)
-        
-        if selected_model is None:
-            print("\n👋 Goodbye!")
-            break
-        
-        result = chat_session(client, selected_model)
-        
-        if result != 'switch_model':
-            break
+        selected = select_model(models)
+        if not selected:
+            print("Hasta luego.")
+            return 0
+        result = chat_session(client, selected)
+        if result != "switch_model":
+            return 0
+
 
 if __name__ == "__main__":
     try:
-        main()
+        raise SystemExit(main())
     except KeyboardInterrupt:
-        print("\n\n👋 Goodbye!")
-        sys.exit(0)
+        print("\nCancelado.")
+        sys.exit(130)
