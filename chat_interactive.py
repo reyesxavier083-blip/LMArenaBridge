@@ -13,7 +13,6 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from openai import OpenAI
 
 BASE_URL = os.getenv("LEYRA_BASE_URL", "http://127.0.0.1:8000/leyra/v1").rstrip("/")
 GATEWAY_TOKEN = os.getenv("LEYRA_GATEWAY_TOKEN", "").strip()
@@ -268,6 +267,8 @@ def chat_session(client: OpenAI, model_name: str) -> str | None:
 
 
 def main() -> int:
+    from openai import OpenAI
+
     if not GATEWAY_TOKEN:
         print("Configura LEYRA_GATEWAY_TOKEN con el token privado del gateway.")
         return 2
