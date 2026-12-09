@@ -233,3 +233,39 @@ def test_model_catalog_query_rejects_unknown_parameters():
     with pytest.raises(HTTPException) as error:
         _validated_model_query("unexpected=value")
     assert error.value.status_code == 400
+
+
+
+def test_task_classifier_detects_common_profiles():
+    from chat_interactive import classify_task
+
+    assert classify_task("Escribe un script en Python") == "coding"
+    assert classify_task("Analiza esta foto") == "vision"
+    assert classify_task("Investiga fuentes sobre energía solar") == "research"
+    assert classify_task("Resuelve este problema de lógica") == "reasoning"
+    assert classify_task("Hola, ¿qué tal?") == "general"
+
+
+def test_recommend_model_respects_vision_input_capability():
+    from chat_interactive import recommend_model
+
+    models = [
+        {"id": "text/model", "architecture": {"input_modalities": ["text"]},
+         "context_length": 100000, "pricing": {"prompt": "0", "completion": "0"}},
+        {"id": "vision/model", "architecture": {"input_modalities": ["text", "image"]},
+         "context_length": 32000, "pricing": {"prompt": "0.000001", "completion": "0.000002"}},
+    ]
+    chosen, reason = recommend_model(models, "vision")
+    assert chosen["id"] == "vision/model"
+    assert "imágenes" in reason
+
+
+def test_recommend_model_returns_clear_reason_when_no_vision_model():
+    from chat_interactive import recommend_model
+
+    chosen, reason = recommend_model(
+        [{"id": "text/model", "architecture": {"input_modalities": ["text"]}}],
+        "vision",
+    )
+    assert chosen is None
+    assert "No hay modelos" in reason
