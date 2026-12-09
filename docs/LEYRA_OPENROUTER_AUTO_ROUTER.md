@@ -85,3 +85,45 @@ For `model: "openrouter/auto-beta"`, the gateway automatically uses plugin ID `a
 - A successful mock test does not prove live account access. A real connection requires a valid server-side key and a live request.
 
 See the [official Auto Router guide](https://openrouter.ai/docs/guides/routing/routers/auto-router) for supported settings and model-pattern syntax.
+
+
+## Dynamic Models Catalog
+
+LEYRA proxies OpenRouter's Models API through the gateway, keeping the provider API key on the server. The catalog supports these documented filters:
+
+- `output_modalities`: `text`, `image`, `video`, `audio`, `speech`, `transcription`, `embeddings`, `rerank`, `decisions`, or `all`.
+- `endpoints`: one or more supported API request paths, such as `/api/v1/chat/completions` or `/api/v1/responses`.
+- `supported_parameters`: for example `tools` to find models with function calling.
+- `sort`: `pricing-low-to-high`, `pricing-high-to-low`, `context-high-to-low`, `throughput-high-to-low`, `latency-low-to-high`, `most-popular`, `top-weekly`, or `newest`.
+- `offset` and `limit`: pagination controls supported by OpenRouter.
+
+The gateway only forwards these documented query keys and rejects unknown keys.
+
+### List and filter models
+
+```bash
+# Default text-output models
+curl -fsS "http://127.0.0.1:8000/leyra/v1/models" \
+  -H "Authorization: Bearer $LEYRA_GATEWAY_TOKEN" | jq
+
+# Image-generation models
+curl -fsS "http://127.0.0.1:8000/leyra/v1/models?output_modalities=image" \
+  -H "Authorization: Bearer $LEYRA_GATEWAY_TOKEN" | jq
+
+# Models with tool calling, cheapest first
+curl -fsS "http://127.0.0.1:8000/leyra/v1/models?supported_parameters=tools&sort=pricing-low-to-high" \
+  -H "Authorization: Bearer $LEYRA_GATEWAY_TOKEN" | jq
+
+# Models that serve the Responses API
+curl -fsS "http://127.0.0.1:8000/leyra/v1/models?endpoints=/api/v1/responses" \
+  -H "Authorization: Bearer $LEYRA_GATEWAY_TOKEN" | jq
+```
+
+### Look up one model
+
+```bash
+curl -fsS "http://127.0.0.1:8000/leyra/v1/model/anthropic/claude-sonnet-4-5" \
+  -H "Authorization: Bearer $LEYRA_GATEWAY_TOKEN" | jq
+```
+
+The gateway returns OpenRouter's model metadata, including model ID, canonical slug, context length, input/output modalities, pricing, supported parameters, provider limits, and endpoint support when those fields are supplied by OpenRouter. Pricing is metadata, not a quote or a guarantee that conditional pricing will never change. Use the live response as the source of truth.
